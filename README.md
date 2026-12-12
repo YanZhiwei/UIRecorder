@@ -84,6 +84,12 @@ flowchart LR
 - 元素解析由 `Mortise.UiaAccessibility` 完成，高亮绘制由 `WindowsHighlightRectangle` 负责。
 - 录制结果通过 `Mortise.Accessibility.Locator.Json` 序列化到本地 `.locators` 目录。
 
+## 架构与设计
+
+项目由三层仓库组成：**UIRecorder**（本仓库，应用与界面）、[Mortise](https://github.com/YanZhiwei/Mortise)（UI/浏览器自动化框架：元素抽象、UIA 检测、高亮、定位符存储）与 [Tenon](https://github.com/YanZhiwei/Tenon)（通用基础设施：Win32 钩子、序列化、对象映射）。
+
+分层结构、关键流程时序图、仓库依赖关系以及每项设计取舍的原因，详见 [docs/architecture.md](docs/architecture.md)。
+
 ## 项目结构
 
 ```
@@ -96,6 +102,7 @@ UIRecorder/
 │   └── .locators/                  # 内置示例定位符文件
 ├── Samples/
 │   └── WindowsHighlightSample/     # WinForms 高亮能力示例
+├── docs/                           # 架构设计说明
 └── screenshots/                    # 文档截图
 ```
 

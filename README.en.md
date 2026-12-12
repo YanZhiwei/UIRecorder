@@ -84,6 +84,12 @@ flowchart LR
 - Element resolution is handled by `Mortise.UiaAccessibility`, while highlighting is drawn by `WindowsHighlightRectangle`.
 - Recordings are serialized into the local `.locators` folder by `Mortise.Accessibility.Locator.Json`.
 
+## Architecture
+
+The project spans three layers: **UIRecorder** (this repository — application and UI), [Mortise](https://github.com/YanZhiwei/Mortise) (UI/browser automation framework: element abstraction, UIA detection, highlighting, locator storage) and [Tenon](https://github.com/YanZhiwei/Tenon) (general infrastructure: Win32 hooks, serialization, object mapping).
+
+Layering, sequence diagrams, repository dependencies and the rationale for each design decision are documented in [docs/architecture.en.md](docs/architecture.en.md).
+
 ## Project Layout
 
 ```
@@ -96,6 +102,7 @@ UIRecorder/
 │   └── .locators/                  # Bundled sample locator files
 ├── Samples/
 │   └── WindowsHighlightSample/     # WinForms sample for the highlight capability
+├── docs/                           # Architecture documentation
 └── screenshots/                    # Documentation screenshots
 ```
 
