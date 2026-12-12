@@ -86,9 +86,32 @@ flowchart LR
 
 ## 架构与设计
 
-项目由三层仓库组成：**UIRecorder**（本仓库，应用与界面）、[Mortise](https://github.com/YanZhiwei/Mortise)（UI/浏览器自动化框架：元素抽象、UIA 检测、高亮、定位符存储）与 [Tenon](https://github.com/YanZhiwei/Tenon)（通用基础设施：Win32 钩子、序列化、对象映射）。
+UIRecorder 不是一个单体应用，而是由三层仓库协同组成的工具链：
 
-分层结构、关键流程时序图、仓库依赖关系以及每项设计取舍的原因，详见 [docs/architecture.md](docs/architecture.md)。
+| 仓库 | 角色 | 与 UIRecorder 的关系 |
+| --- | --- | --- |
+| **UIRecorder**（本仓库） | 产品层：界面、录制流程、依赖装配 | — |
+| [**Mortise**](https://github.com/YanZhiwei/Mortise) | 自动化框架：元素抽象、UIA 检测、高亮、定位符存储 | 编译期依赖抽象包，运行期注入实现 |
+| [**Tenon**](https://github.com/YanZhiwei/Tenon) | 通用基础设施：Win32 钩子、窗口封装、序列化、对象映射 | 被 Mortise 与 UIRecorder 共同复用 |
+
+```mermaid
+flowchart LR
+    UR["UIRecorder<br/>产品 / UI / 组合根"] ==> M["Mortise<br/>Accessibility 框架"]
+    M ==> T["Tenon<br/>通用基础设施"]
+    M -.-> F["FlaUI.UIA3"]
+    T -.-> W["Win32 / Windows UIA"]
+```
+
+### 为什么这样拆分（松耦合设计）
+
+- **依赖倒置**：ViewModel 只认识 `Accessible`、`AccessibleDetector`、`IAccessibleLocatorStorage` 等抽象，具体实现由组合根在启动时装配——换识别器、换存储、换高亮都只需新增实现包，录制流程不动。
+- **独立演进**：三个仓库独立发版、独立 CI。Mortise 增加 Chromium/浏览器能力时，UIRecorder 不必跟随改动。
+- **按需引用**：不需要 FlaUI、WinForms 的项目不会被拖入这些依赖；纯 Web 工具只引用浏览器相关包。
+- **多宿主复用**：同一套框架可被 WinForms/WPF/CLI/Web 宿主使用，`Samples/WindowsHighlightSample` 就是第二个宿主。
+- **影响面可控**：换存储格式只动 `Locator.*` 实现包，换 UI 框架只动 `Recorder`，升级 FlaUI 只动 `Mortise.UiaAccessibility`。
+- **并非零耦合**：`.locator` 的 JSON Schema 是跨仓库、跨语言的稳定契约，改动需要版本化；组合根是全项目唯一允许认识全部具体类型的地方。
+
+分层结构、关键流程时序图、变更影响矩阵以及每项设计取舍的完整论证，详见 [docs/architecture.md](docs/architecture.md)。
 
 ## 项目结构
 

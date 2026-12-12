@@ -86,9 +86,32 @@ flowchart LR
 
 ## Architecture
 
-The project spans three layers: **UIRecorder** (this repository — application and UI), [Mortise](https://github.com/YanZhiwei/Mortise) (UI/browser automation framework: element abstraction, UIA detection, highlighting, locator storage) and [Tenon](https://github.com/YanZhiwei/Tenon) (general infrastructure: Win32 hooks, serialization, object mapping).
+UIRecorder is not a monolith — it is a toolchain of three cooperating repositories:
 
-Layering, sequence diagrams, repository dependencies and the rationale for each design decision are documented in [docs/architecture.en.md](docs/architecture.en.md).
+| Repository | Role | Relationship to UIRecorder |
+| --- | --- | --- |
+| **UIRecorder** (this repo) | Product layer: UI, recording flow, dependency wiring | — |
+| [**Mortise**](https://github.com/YanZhiwei/Mortise) | Automation framework: element abstraction, UIA detection, highlighting, locator storage | Depends on abstractions at compile time; implementations are injected at runtime |
+| [**Tenon**](https://github.com/YanZhiwei/Tenon) | General infrastructure: Win32 hooks, window helpers, serialization, object mapping | Shared by both Mortise and UIRecorder |
+
+```mermaid
+flowchart LR
+    UR["UIRecorder<br/>product / UI / composition root"] ==> M["Mortise<br/>accessibility framework"]
+    M ==> T["Tenon<br/>general infrastructure"]
+    M -.-> F["FlaUI.UIA3"]
+    T -.-> W["Win32 / Windows UIA"]
+```
+
+### Why the split (loose coupling)
+
+- **Dependency inversion**: the ViewModel only knows abstractions such as `Accessible`, `AccessibleDetector` and `IAccessibleLocatorStorage`; concrete implementations are wired by the composition root at startup, so swapping the detector, storage or highlighter is just a new implementation package — the recording flow stays untouched.
+- **Independent evolution**: the three repositories release and build CI independently. When Mortise grows Chromium/browser support, UIRecorder does not have to follow.
+- **Opt-in dependencies**: projects that do not need FlaUI or WinForms do not pull them in; a web-only tool references only the browser packages.
+- **Multi-host reuse**: the framework can run inside WinForms/WPF/CLI/web hosts — `Samples/WindowsHighlightSample` is already a second host.
+- **Contained blast radius**: changing the storage format touches only the `Locator.*` package, changing the UI framework touches only `Recorder`, upgrading FlaUI touches only `Mortise.UiaAccessibility`.
+- **Not zero coupling**: the `.locator` JSON schema is a stable cross-repository, cross-language contract that needs versioning, and the composition root is the only place allowed to know every concrete type.
+
+Layering, sequence diagrams, the change-impact matrix and the full rationale are in [docs/architecture.en.md](docs/architecture.en.md).
 
 ## Project Layout
 

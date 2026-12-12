@@ -165,13 +165,60 @@ sequenceDiagram
 
 ## 5. Design Decisions and Rationale
 
-### 5.1 Why split into UIRecorder / Mortise / Tenon?
+### 5.1 How the three repositories collaborate: dependency inversion + composition root
 
-| Decision | Rationale |
-| --- | --- |
-| Separate framework (Mortise) from app (UIRecorder) | Element abstraction, UIA detection, highlighting and locator storage are valuable to other tools too. UIRecorder is just the first consumer; a CLI or test-framework adapter can follow |
-| Split Mortise into `Abstractions` + implementations | Callers compile against abstractions only; `UiaAccessibility`, `Locator.Json` and `Highlighter.Windows` are opt-in, so FlaUI and WinForms are not dragged into projects that do not need them |
-| Put generic pieces in Tenon | Serialization, object mapping and Win32 hooks are unrelated to accessibility and can be reused by other projects, avoiding a copy of Win32 interop in every repository |
+The point of the split is not "three repositories" — it is that **every layer can be replaced independently**. In code this boils down to two rules:
+
+1. Dependencies always point at abstractions — the UIRecorder ViewModel only knows `Accessible`, `AccessibleDetector`, `IAccessibleLocatorStorage`;
+2. Only the composition root knows concrete types — `App` and `ServiceCollectionExtension` decide what gets wired at startup.
+
+```mermaid
+flowchart LR
+    subgraph P["UIRecorder · product"]
+        VM["MainWindowViewModel<br/>record / highlight / save"]
+        CR["Composition Root<br/>App + ServiceCollectionExtension"]
+    end
+    subgraph A["Mortise.Abstractions · contracts"]
+        AC["Accessible"]
+        AD["AccessibleDetector"]
+        ST["IAccessibleLocatorStorage"]
+        IR["IHighlightRectangle"]
+    end
+    subgraph I["Mortise implementations"]
+        UIA["UiaAccessibility"]
+        WX["UiaAccessibility.WeChat"]
+        JSON["Locator.Json"]
+        HL["Highlighter.Windows"]
+    end
+    TEN["Tenon · infrastructure<br/>hooks / windows / serialization"]
+
+    VM ==>|compile-time only| AC
+    VM ==>|compile-time only| AD
+    VM ==>|compile-time only| ST
+    VM ==>|compile-time only| IR
+    CR -.->|runtime wiring| UIA
+    CR -.->|runtime wiring| JSON
+    CR -.->|runtime wiring| HL
+    UIA -.implements.-> AD
+    WX -.implements.-> AD
+    JSON -.implements.-> ST
+    HL -.implements.-> IR
+    UIA --> TEN
+    JSON --> TEN
+    HL --> TEN
+```
+
+Solid arrows are compile-time dependencies; dashed arrows are runtime wiring. The cost of replacing each concern can be read straight off this diagram:
+
+| Concern | Compile-time abstraction | Current implementation | Cost to replace |
+| --- | --- | --- | --- |
+| Element detection | `AccessibleDetector` | `UiaAccessibleDetector` (+ WeChat extension) | One registration line in the composition root; recording logic unchanged |
+| Locator storage | `IAccessibleLocatorStorage` | `JsonAccessibleLocatorStorage` | Add an implementation package; ViewModel and file format unchanged |
+| Highlighting | `IHighlightRectangle` | `WindowsHighlightRectangle` | Swap the implementation (e.g. a non-Windows host) |
+| Serialization | `ISerializer` | `Tenon.Serialization.Json` | Replace the serializer; the model stays |
+| Locator model | `Accessible` / `AccessibleComponent` | `UiaAccessible` (carries UIA semantics) | A new provider implements its own `Accessible` subclass |
+
+> Note: the diagram shows the design target. The current `MainWindowViewModel` still does `new WindowsHighlightRectangle()` instead of using `IHighlightRectangle` — a known coupling leak (see §6).
 
 ### 5.2 Why is a locator a chain of elements instead of a single selector?
 
@@ -211,6 +258,44 @@ UIA `FromPoint` is a COM call with unpredictable latency; running it on the UI t
 
 `.locator` files are plain JSON: easy to diff, hand-edit and consume from other languages (Python/TypeScript RPA tools can read them directly). Storage depends on Tenon's `ISerializer` rather than calling `System.Text.Json` directly, so serialization policy (naming, ignore rules, converters) stays centralized and the format can be swapped later.
 
+### 5.8 Loose coupling: benefits, costs and boundaries
+
+**Benefits — each one maps to a concrete scenario.**
+
+| Benefit | What it means | Real example |
+| --- | --- | --- |
+| Replaceability | Swapping detector/storage/highlighter needs only a new implementation package | Moving locators to SQLite means adding `Locator.Sqlite`; the recording flow is untouched |
+| Independent evolution | Repositories release and run CI independently | Mortise grew Chromium support without UIRecorder following |
+| Opt-in dependencies | Projects that do not need FlaUI/WinForms are not forced to take them | A web-only tool references only the browser packages |
+| Multi-host reuse | One framework, many hosts (WinForms/WPF/CLI/web) | `Samples/WindowsHighlightSample` is a second host |
+| Predictable blast radius | The scope of a change is visible up front | See the impact matrix below |
+| Testability | Abstractions can be faked | An in-memory storage plus a fake detector unit-tests recording/dedup logic |
+| Parallel development | Repository/package boundaries are natural team boundaries | UI rework and UIA upgrades can proceed simultaneously |
+
+**Change-impact matrix** — this table explains the value of loose coupling better than any slogan:
+
+| Change | What must be modified | What stays untouched |
+| --- | --- | --- |
+| Locators from JSON to SQLite | New implementation package in Mortise + one registration | ViewModel, UIA detection, highlighting, existing `.locator` consumers |
+| Add browser recording | Mortise Browser provider + registration | UIRecorder recording/highlight/save flow |
+| Replace the UI framework (e.g. Avalonia → WinUI) | Only `Recorder` views and DI | Mortise, Tenon, locator file format |
+| Upgrade FlaUI / UIA3 | Only `Mortise.UiaAccessibility` | UIRecorder business code |
+| Replace the serializer | Only `Tenon.Serialization.*` | Locator model and storage interface |
+| Add a CLI/batch entry point | A new host project reusing Mortise | The existing UI and recording implementation |
+
+**Costs — loose coupling is not free.**
+
+- **Longer release path**: cross-repository changes go through "PR → publish NuGet → upgrade here → regression". This is especially visible during the alpha phase; the 2024-07 pins in this repository are evidence of version-alignment lag.
+- **Cross-package debugging**: needs source links or local DLL references; the commented-out `HintPath` entries in `Recorder.csproj` are traces of exactly that workflow.
+- **Leaky abstractions**: `Accessible.Record(object component)` accepts provider-native elements as `object`, which weakens type safety; `AccessibleComponent.NativeElement` also brings native objects into the domain model. It is a pragmatic trade-off between a universal abstraction and strong typing.
+- **Over-abstraction risk**: if a capability truly has one consumer and will never change, the abstraction is pure cost. The current judgement is that detection, storage and highlighting each have at least three plausible variations (desktop / browser / other hosts), so abstraction pays off.
+
+**Boundaries — loose coupling is not zero coupling.** These couplings are intentional:
+
+- The `.locator` JSON schema is a stable contract across repositories and languages (C# / Python / TypeScript); changing it requires versioning.
+- The shape of `Accessible` (`UniqueId` / `FileName` / `Components`) carries UIA semantics — a deliberate closeness between the domain model and the implementation.
+- The composition root must know concrete types; that is the necessary cost of dependency injection and the only place allowed to know every implementation.
+
 ## 6. Known Constraints and Technical Debt
 
 | Item | Notes |
@@ -220,6 +305,8 @@ UIA `FromPoint` is a COM call with unpredictable latency; running it on the UI t
 | Outdated NuGet pins | Currently pinned to Mortise `2024-07-30` and Tenon `2024-07-26` alpha builds; both frameworks have moved on (Tenon now targets .NET 9 backend infrastructure), so upgrades need compatibility verification |
 | Loose key gating | Any `KeyDown` sets the recording gate (the intent is `Ctrl`) — a known simplification for accessibility/accidental-input cases |
 | In-memory recording state | Elements go into a `ConcurrentDictionary` and are only written on "Close"; a crash loses the session |
+| Highlighting bypasses its abstraction | `MainWindowViewModel` does `new WindowsHighlightRectangle()` instead of using `IHighlightRectangle`; registering the interface in the composition root would make it swappable and testable |
+| Redundant FlaUI reference | `Recorder.csproj` references `FlaUI.UIA3` although product code never uses it directly (the transitive reference is enough) — safe to remove |
 
 ## 7. Evolution
 
